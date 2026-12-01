@@ -3,5 +3,8 @@
     "serviceName": "AgrHyS ",
     "mode": "stean",
     "metadata": "https://geosas.fr/geonetwork/srv/api/records/bda2d6c1-9208-43c6-a67a-dd7d840dd209",
-    "description": "Observatoire  AgrHyS"
+    "description": "Observatoire  AgrHyS",
+    "barObservedProperties": [
+        "rainfall"
+    ]
 }

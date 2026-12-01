@@ -191,6 +191,15 @@ function updateGraphDisplay(
  * STEAN mode: fetches data via $resultFormat=graphDatas and displays with Dygraph
  */
 async function plotStean() {
+  // ObservedProperty name, needed to know if the series is drawn as bars (barObservedProperties)
+  const datastreamUrl = STAApi.buildQuery(
+    plotState.config.urlService,
+    `Datastreams(${plotState.datastreamId})`,
+    { select: "name", expand: "ObservedProperty($select=name)" },
+  );
+  const datastreamPromise = STAApi.fetchSTA(datastreamUrl, { paginate: false })
+    .catch(() => null); // not blocking: drawn as a line if unavailable
+
   const url = `${plotState.config.urlService}/Datastreams(${plotState.datastreamId})/Observations?$resultFormat=graphDatas`;
   const progressBar = document.getElementById("progressBar");
   const chunks = await fetchStreamWithSize(url, progressBar); // for big time series user can see the size download
@@ -205,17 +214,19 @@ async function plotStean() {
     return;
   }
 
+  const datastream = await datastreamPromise;
   plotState.datastreamInfo = {
     name,
     unitOfMeasurement: { name: unitName, symbol: unitSymbol },
     properties: {},
+    ObservedProperty: datastream?.ObservedProperty,
   };
   plotState.currentData = data;
   updateGraphDisplay(
     data,
     name,
     { name: unitName, symbol: unitSymbol },
-    "line",
+    getGraphType(datastream?.ObservedProperty?.name, plotState.config.barObservedProperties),
     null,
     null,
     `${name} (données lissées par moyenne mobile)`,

@@ -591,7 +591,7 @@ async function plotGraphStean() {
   for (const name of selectedValues) {
     const ds = state.datastreamDict[name];
     const unit = `unité : ${ds.unitOfMeasurement.name} (${ds.unitOfMeasurement.symbol})`;
-    const graphType = ds?.properties?.graph === "bar" ? "bar" : "line";
+    const graphType = UtilsGraph.getGraphType(ds?.observedproperty, state.config.barObservedProperties);
 
     if (!state.seriesData[name]) {
       const url = `${state.config.urlService}/Datastreams(${ds.id})/Observations?$resultFormat=graphDatas`;
