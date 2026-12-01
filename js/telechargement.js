@@ -1043,6 +1043,17 @@ async function downloadDataForPlot(id, titre, unit, graph) {
   }
 }
 
+/**
+ * Selected series in the order they were first plotted (insertion order of
+ * state.seriesData). Dygraph gives colors by series position, so every graph
+ * rebuild (full view or zoom) must use this same order to keep the colors.
+ * @param {Array<string>} selectedValues - Checked datastream names
+ * @returns {Array<string>}
+ */
+function plottedKeys(selectedValues) {
+  return Object.keys(state.seriesData).filter((key) => selectedValues.includes(key));
+}
+
 function plotGraph_internal() {
   const selectedValues = getSelectedValues(elements.datastreamList);
   const mergedData = [];
@@ -1055,7 +1066,7 @@ function plotGraph_internal() {
     // and preserve the current zoom range
     const xRange = state.graph.xAxisRange();
 
-    for (const key of selectedValues) {
+    for (const key of plottedKeys(selectedValues)) {
       const unit = state.seriesData[key].unit;
       mergedData.push(state.dataZoomDict[key] || state.seriesData[key].data);
       labels.push(key + " " + unit);
@@ -1077,23 +1088,21 @@ function plotGraph_internal() {
     document.getElementById("btn_zomm").style.display = "";
   } else {
     // When not zoomed, use full data from seriesData
-    for (const key in state.seriesData) {
-      if (selectedValues.includes(key)) {
-        state.listAggregation[key] = state.seriesData[key].aggregation;
-        mergedData.push(state.seriesData[key].data);
-        labels.push(
-          state.seriesData[key].label + " " + state.seriesData[key].unit,
-        );
-        state.seriesConfig[
-          `${state.seriesData[key].label} ${state.seriesData[key].unit}`
-        ] =
-          state.seriesData[key].graph === "bar"
-            ? { plotter: UtilsGraph.barChartPlotter(2) }
-            : {};
-        state.dictArgStat[
-          state.seriesData[key].label + " " + state.seriesData[key].unit
-        ] = state.seriesData[key].graph;
-      }
+    for (const key of plottedKeys(selectedValues)) {
+      state.listAggregation[key] = state.seriesData[key].aggregation;
+      mergedData.push(state.seriesData[key].data);
+      labels.push(
+        state.seriesData[key].label + " " + state.seriesData[key].unit,
+      );
+      state.seriesConfig[
+        `${state.seriesData[key].label} ${state.seriesData[key].unit}`
+      ] =
+        state.seriesData[key].graph === "bar"
+          ? { plotter: UtilsGraph.barChartPlotter(2) }
+          : {};
+      state.dictArgStat[
+        state.seriesData[key].label + " " + state.seriesData[key].unit
+      ] = state.seriesData[key].graph;
     }
 
     const arrayFinal = UtilsGraph.mergeDataArrays(mergedData);
@@ -1298,7 +1307,7 @@ async function updateGraphZoom() {
     // Frost_Geosas mode, where zooming can change the aggregation level.
     const mergedData = [];
     const labels = ["x"];
-    for (const key of selectedValues) {
+    for (const key of plottedKeys(selectedValues)) {
       const unit = state.seriesData[key].unit;
       mergedData.push(state.dataZoomDict[key] || state.seriesData[key].data);
       labels.push(key + " " + unit);
@@ -1347,19 +1356,21 @@ function filterMapBySelection() {
   const selectedDatastreams = getSelectedValues(elements.datastreamList);
   if (selectedDatastreams.length === 0 || !state.graph) return;
 
-  const colors = state.graph.getColors();
   const features = [];
 
   // Group datastreams by thing: thingName → [color1, color2, ...]
+  // The color is read from the graph series itself (label "name unité : ..."),
+  // not guessed from a position, so the map always matches the curves.
   const thingColors = new Map();
-  selectedDatastreams.forEach((ds, index) => {
-    if (state.datastreamDict[ds]) {
-      const thingName = state.datastreamDict[ds].thing;
-      if (!thingColors.has(thingName)) {
-        thingColors.set(thingName, []);
-      }
-      thingColors.get(thingName).push(colors[index]);
+  state.graph.getLabels().slice(1).forEach((label) => {
+    const ds = label.split(" unité : ")[0];
+    const color = state.graph.getPropertiesForSeries(label)?.color;
+    if (!selectedDatastreams.includes(ds) || !state.datastreamDict[ds] || !color) return;
+    const thingName = state.datastreamDict[ds].thing;
+    if (!thingColors.has(thingName)) {
+      thingColors.set(thingName, []);
     }
+    thingColors.get(thingName).push(color);
   });
 
   // Create colored circle features from existing vector layer features
