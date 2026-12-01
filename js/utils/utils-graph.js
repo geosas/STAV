@@ -18,12 +18,15 @@ export function barChartPlotter(barWidth) {
     const ctx = e.drawingContext;
     const points = e.points;
     ctx.globalAlpha = 1;
+    // Baseline on the series' own axis (the series can be on the right y2 axis)
+    const axisIdx = e.dygraph.getPropertiesForSeries(e.setName).axis - 1;
+    const zeroY = e.dygraph.toDomYCoord(0, axisIdx);
 
     for (let i = 0; i < points.length; i++) {
       const p = points[i];
       const centerX = p.canvasx;
       const centerY = p.canvasy;
-      const height = e.dygraph.toDomYCoord(0) - centerY;
+      const height = zeroY - centerY;
       ctx.fillRect(centerX - barWidth / 2, centerY, barWidth, height);
       ctx.strokeRect(centerX - barWidth / 2, centerY, barWidth, height);
     }
@@ -282,8 +285,8 @@ const OUTLIER_GAP_RATIO = 10;
 const OUTLIER_MAX_TAIL = 0.05;
 const OUTLIER_COLOR = "#d00000";
 
-// Per-graph state: {fences: Map(label -> {low, high}|null), rawFile, maskedFile, outliers, showAll, notice}
-const outlierState = new WeakMap();
+// Per-graph state (outliers, notices, axes), see _installDataFilter
+const graphState = new WeakMap();
 
 /**
  * Computes the bounds outside which values of a series are gross errors.
@@ -336,7 +339,7 @@ export function computeOutlierFences(values) {
  * @returns {boolean}
  */
 export function isOutlier(dygraph, label, value) {
-  const fences = outlierState.get(dygraph)?.fences.get(label);
+  const fences = graphState.get(dygraph)?.fences.get(label);
   return !!fences && Number.isFinite(value) && (value < fences.low || value > fences.high);
 }
 
@@ -391,16 +394,19 @@ function _maskOutliers(state, file, labels, zoomed) {
  * Draws a red arrow on the top/bottom edge for each hidden outlier (drawCallback).
  */
 function _drawOutlierMarkers(g) {
-  const state = outlierState.get(g);
+  const state = graphState.get(g);
   if (!state || state.showAll || state.outliers.length === 0) return;
 
   // hidden_ctx_ is the plot canvas (same one given to underlayCallback)
   const ctx = g.hidden_ctx_;
   const area = g.getArea();
-  const [ymin, ymax] = g.yAxisRange();
   ctx.save();
   ctx.fillStyle = OUTLIER_COLOR;
-  for (const { x, y } of state.outliers) {
+  for (const { label, x, y } of state.outliers) {
+    // Range of the series' own axis (left y or right y2)
+    const props = g.getPropertiesForSeries(label);
+    if (!props) continue;
+    const [ymin, ymax] = g.yAxisRange(props.axis - 1);
     const px = g.toDomXCoord(x);
     if (px < area.x || px > area.x + area.w) continue;
     const edge = y > ymax ? area.y : y < ymin ? area.y + area.h : null;
@@ -440,10 +446,75 @@ function _renderOutlierNotice(state, toggle) {
   notice.querySelector("input").addEventListener("change", (e) => toggle(e.target.checked));
 }
 
+// ============================================================================
+// Units: one y axis per unit (2 max, Dygraph limit)
+// ============================================================================
+
+/**
+ * Extracts the unit from a series label:
+ * "name unité : degree Celsius (°C)" (telechargement, dual) or "name (unit)" (metrologue).
+ * @param {string} label
+ * @returns {string|null} null if no unit found
+ */
+export function unitOfLabel(label) {
+  const marker = " unité : ";
+  const idx = label.indexOf(marker);
+  if (idx !== -1) return label.slice(idx + marker.length).trim();
+  const match = label.match(/\(([^()]*)\)\s*$/);
+  return match ? match[1].trim() : null;
+}
+
+/**
+ * Puts the series of the 2nd unit on the right y2 axis when the graph shows
+ * exactly 2 units, and titles each axis with its unit. With 3+ units, everything
+ * stays on one axis and a message says so.
+ * The page's own series options (plotter...) and ylabel are kept and restored.
+ */
+function _assignAxes(state, options, g) {
+  if (options.labels === undefined && options.series === undefined && options.ylabel === undefined) {
+    return options;
+  }
+  if (options.series !== undefined) state.pageSeries = options.series ?? {};
+  if (options.ylabel !== undefined) state.pageYLabel = options.ylabel;
+
+  const labels = (options.labels ?? g.getLabels()).slice(1);
+  const units = labels.map(unitOfLabel);
+  const distinct = [...new Set(units)];
+  const twoAxes = distinct.length === 2 && !distinct.includes(null);
+
+  const series = {};
+  for (const [name, config] of Object.entries(state.pageSeries)) series[name] = { ...config };
+  labels.forEach((label, i) => {
+    series[label] = { ...series[label], axis: twoAxes && units[i] === distinct[1] ? "y2" : "y" };
+  });
+  const result = { ...options, series };
+
+  if (twoAxes) {
+    result.ylabel = distinct[0];
+    result.y2label = distinct[1];
+    result.axes = { ...options.axes, y2: { independentTicks: true, drawGrid: false, ...options.axes?.y2 } };
+    state.autoAxisLabels = true;
+  } else if (state.autoAxisLabels) {
+    result.ylabel = state.pageYLabel ?? null;
+    result.y2label = null;
+    state.autoAxisLabels = false;
+  }
+
+  const unitNotice = state.unitNotice;
+  if (distinct.length > 2 && !distinct.includes(null)) {
+    unitNotice.textContent = `⚠️ ${distinct.length} unités différentes sur le même axe (${distinct.join(", ")}) : sélectionnez au plus 2 unités pour avoir un axe par unité.`;
+    unitNotice.style.display = "";
+  } else {
+    unitNotice.style.display = "none";
+  }
+  return result;
+}
+
 /**
  * Wraps graph.updateOptions so every new data array is prepared before the
  * (single) draw: gaps are broken, then outliers are masked so Dygraph
- * autoscales the y axis on clean data by itself.
+ * autoscales the y axis on clean data by itself, and series are spread on
+ * one y axis per unit.
  */
 function _installDataFilter(g, graphDiv) {
   const notice = document.createElement("div");
@@ -452,6 +523,12 @@ function _installDataFilter(g, graphDiv) {
   notice.style.display = "none";
   graphDiv.insertAdjacentElement("beforebegin", notice);
 
+  const unitNotice = document.createElement("div");
+  unitNotice.className = "is-size-7 has-text-grey";
+  unitNotice.style.margin = "4px 0";
+  unitNotice.style.display = "none";
+  graphDiv.insertAdjacentElement("beforebegin", unitNotice);
+
   const state = {
     fences: new Map(),
     rawFile: null,
@@ -459,8 +536,12 @@ function _installDataFilter(g, graphDiv) {
     outliers: [],
     showAll: false,
     notice,
+    unitNotice,
+    pageSeries: {},
+    pageYLabel: undefined,
+    autoAxisLabels: false,
   };
-  outlierState.set(g, state);
+  graphState.set(g, state);
 
   const originalUpdate = g.updateOptions.bind(g);
 
@@ -479,6 +560,7 @@ function _installDataFilter(g, graphDiv) {
       options = { ...options, file: state.showAll ? state.rawFile : state.maskedFile };
       _renderOutlierNotice(state, toggle);
     }
+    if (options) options = _assignAxes(state, options, g);
     return originalUpdate(options, blockRedraw);
   };
 }
